@@ -4,11 +4,11 @@
 # Repo password: /root/.restic-password-bee001 (0400, root)
 # SSH identity:  /root/.ssh/id_ed25519_restic (via /root/.ssh/config)
 #
-# Pre-backup: consistent logical dump of the Nextcloud MariaDB
-# (--single-transaction) to /srv/dm/services/nextcloud-db/nextcloud.sql,
-# which is inside BACKUP_PATHS and on the root LV (independent of Ceph).
-# The live InnoDB dir on CephFS is EXCLUDED — file-level snapshots of a
-# running DB are not reliably restorable.
+# Pre-backup: logical dumps of every Postgres DB and online-API snapshots of
+# every SQLite DB land under /srv/dm/services (root LV, independent of Ceph);
+# the live DB files are EXCLUDED from the file-level backup.
+# A skipped dump does not abort the run: the file backup completes, then the
+# script exits 1 so OnFailure= raises an alert.
 
 set -euo pipefail
 umask 077
@@ -19,9 +19,6 @@ export RESTIC_PASSWORD_FILE="/root/.restic-password-bee001"
 LOGFILE="/var/log/restic-backup.log"
 HOST_TAG="bee001"
 
-NC_DB_CONTAINER="nextcloud-db"
-NC_DUMP_DIR="/srv/dm/services/nextcloud-db"
-NC_DUMP_FILE="${NC_DUMP_DIR}/nextcloud.sql"
 # SQLite-backed services: name|live DB|consistent snapshot destination.
 # Snapshots land under /srv/dm/services (already a backup path, on the root LV).
 # Postgres-backed services: name|container|user|db|dump destination.
@@ -34,6 +31,9 @@ POSTGRES_DBS=(
 SQLITE_DBS=(
   "vaultwarden|/srv/dm/ceph/vaultwarden/data/db.sqlite3|/srv/dm/services/vaultwarden/vaultwarden.sqlite3"
   "nostr-relay|/srv/dm/ceph/nostr-relay/db/nostr.db|/srv/dm/services/nostr-relay/nostr.db"
+  "ghost|/srv/dm/services/ghost/content/data/ghost.db|/srv/dm/services/ghost-db/ghost.db"
+  "homeassistant|/srv/dm/ceph/homeassistant/config/home-assistant_v2.db|/srv/dm/services/homeassistant-db/home-assistant_v2.db"
+  "open-webui|/srv/dm/ceph/llm/webui-data/webui.db|/srv/dm/services/open-webui/webui.db"
 )
 
 BACKUP_PATHS=(
@@ -45,6 +45,8 @@ BACKUP_PATHS=(
   /srv/dm/ceph/serytemura
   /srv/dm/ceph/altige
   /srv/dm/ceph/traefik
+  /srv/dm/ceph/homeassistant/config
+  /srv/dm/ceph/llm/webui-data
   /etc
   /opt/web3home
   /home/dm/code/private-stacks
@@ -54,31 +56,18 @@ log() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "$LOGFILE"
 }
 
+WARNINGS=0
+WARN_LIST=""
+warn() {
+  log "WARNING: $1"
+  WARNINGS=$((WARNINGS + 1))
+  WARN_LIST="${WARN_LIST} $1;"
+}
+
 touch "$LOGFILE"
 chmod 640 "$LOGFILE"
 
 log "=== Starting backup ==="
-
-if docker ps --format '{{.Names}}' | grep -qx "$NC_DB_CONTAINER"; then
-  log "Dumping Nextcloud DB from '$NC_DB_CONTAINER'..."
-  mkdir -p "$NC_DUMP_DIR"; chmod 700 "$NC_DUMP_DIR"
-  if docker exec "$NC_DB_CONTAINER" sh -c \
-       'exec mariadb-dump --single-transaction --quick --routines --triggers --events --default-character-set=utf8mb4 -u root -p"$MYSQL_ROOT_PASSWORD" "$MYSQL_DATABASE"' \
-       > "${NC_DUMP_FILE}.tmp" 2>>"$LOGFILE"; then
-    if tail -n 1 "${NC_DUMP_FILE}.tmp" | grep -q '^-- Dump completed'; then
-      mv -f "${NC_DUMP_FILE}.tmp" "$NC_DUMP_FILE"; chmod 600 "$NC_DUMP_FILE"
-      log "DB dump OK ($(du -h "$NC_DUMP_FILE" | cut -f1))."
-    else
-      log "ERROR: DB dump missing completion marker — refusing truncated dump."
-      rm -f "${NC_DUMP_FILE}.tmp"; exit 1
-    fi
-  else
-    log "ERROR: mariadb-dump failed (exit $?)."
-    rm -f "${NC_DUMP_FILE}.tmp"; exit 1
-  fi
-else
-  log "WARNING: '$NC_DB_CONTAINER' not running — NO fresh DB dump this run. Continuing with file backup."
-fi
 
 # Postgres services: a file-level copy of a live PGDATA is not reliably
 # restorable — same reasoning as the MariaDB dump. Dump logically; PGDATA excluded.
@@ -87,7 +76,7 @@ fi
 dump_postgres() {
   local name="$1" container="$2" user="$3" db="$4" dst="$5"
   if ! docker ps --format '{{.Names}}' | grep -qx "$container"; then
-    log "WARNING: '$container' not running — NO fresh $name dump this run."
+    warn "'$container' not running — NO fresh $name dump this run."
     return 0
   fi
   log "Dumping $name Postgres from '$container'..."
@@ -118,7 +107,7 @@ done
 snapshot_sqlite() {
   local name="$1" src="$2" dst="$3"
   if [ ! -f "$src" ]; then
-    log "WARNING: no $name DB at $src — skipping snapshot."
+    warn "no $name DB at $src — skipping snapshot."
     return 0
   fi
   log "Snapshotting $name SQLite (online backup API)..."
@@ -156,6 +145,10 @@ if restic backup "${BACKUP_PATHS[@]}" \
     --exclude='/srv/dm/ceph/nextcloud/redis' \
     --exclude='/srv/dm/ceph/nextcloud/data/appdata_*/preview' \
     --exclude='/srv/dm/ceph/vaultwarden/data/db.sqlite3*' \
+    --exclude='/srv/dm/services/ghost/content/data/ghost.db*' \
+    --exclude='/srv/dm/ceph/homeassistant/config/home-assistant_v2.db*' \
+    --exclude='/srv/dm/ceph/llm/webui-data/webui.db*' \
+    --exclude='/srv/dm/ceph/llm/webui-data/vector_db' \
     --exclude='/srv/dm/ceph/nostr-relay/db/nostr.db*' \
     --exclude='/srv/dm/ceph/mattermost/db' \
     --exclude='/srv/dm/ceph/vaultwarden/data/icon_cache' \
@@ -175,6 +168,10 @@ if restic backup "${BACKUP_PATHS[@]}" \
     restic check --read-data-subset=5% 2>&1 | tee -a "$LOGFILE"
   fi
 
+  if [ "$WARNINGS" -gt 0 ]; then
+    log "=== Backup completed with ${WARNINGS} warning(s):${WARN_LIST} ==="
+    exit 1
+  fi
   log "=== Backup completed successfully ==="
 else
   log "ERROR: Backup failed!"
