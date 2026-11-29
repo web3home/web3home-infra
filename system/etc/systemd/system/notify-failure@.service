@@ -1,0 +1,6 @@
+[Unit]
+Description=Post failure of %i to the alerts channel
+
+[Service]
+Type=oneshot
+ExecStart=/opt/web3home/bin/notify-failure.sh %i
