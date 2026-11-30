@@ -84,7 +84,9 @@ services:
     ports:
       - "${MM_BIND_IP:-127.0.0.1}:8065:8065"
     networks:
-      - mattermost-internal
+      mattermost-internal:
+        gw_priority: 1   # default route + internet stay on this network
+      ai-link: {}
 
   mail2most:
     # IMAP -> Mattermost bridge for hello@web3home.info -> #enterprise-solutions.
@@ -112,6 +114,10 @@ services:
 networks:
   mattermost-internal:
     driver: bridge
+  ai-link:
+    # Shared with the other stack (llama-server <-> mattermost-app, Agents plugin).
+    # Created once outside compose: docker network create --internal ai-link
+    external: true
 
 volumes:
   # Local disk, not CephFS: a database on the single-OSD CephFS hangs when the

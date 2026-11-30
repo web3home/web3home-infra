@@ -32,6 +32,7 @@ services:
       start_period: 120s
     networks:
       - llm-internal
+      - ai-link
 
   open-webui:
     image: ghcr.io/open-webui/open-webui@sha256:8b432fe0a65b91116afc7961365c6cca5379cc923171386a96691f3471f3cae9
@@ -53,3 +54,7 @@ services:
 networks:
   llm-internal:
     driver: bridge
+  ai-link:
+    # Shared with the other stack (llama-server <-> mattermost-app, Agents plugin).
+    # Created once outside compose: docker network create --internal ai-link
+    external: true
