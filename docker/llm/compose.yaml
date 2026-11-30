@@ -47,7 +47,6 @@ services:
       - /srv/dm/ceph/llm/webui-data:/app/backend/data
     ports:
       - "${LLM_BIND_IP:-127.0.0.1}:3000:8080"
-      - "${LLM_VPN_IP:-127.0.0.2}:3000:8080"   # VPN-only access (keyboard etc.); default never collides
     networks:
       - llm-internal
 
