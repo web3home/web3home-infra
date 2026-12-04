@@ -35,6 +35,10 @@ repos:
   # any WAN rotation, or it silently stops protecting anything.
   - repo: local
     hooks:
+      - id: no-wireguard-keys
+        name: block WireGuard private/preshared keys
+        language: pygrep
+        entry: '(?i)^\s*(PrivateKey|PresharedKey)\s*=\s*[A-Za-z0-9+/]{43}='
       - id: no-real-ips
         name: block real WAN/LAN addresses
         language: pygrep
