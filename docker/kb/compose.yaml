@@ -1,0 +1,33 @@
+# Knowledge base catalog: Postgres 18 + pgvector.
+# Local named volume, not CephFS: a database on single-OSD CephFS hangs when the OSD stalls.
+# No published ports; indexers join kb-internal. Dumped nightly by restic-backup.sh.
+# Schema files in ./schema run once, on first initialisation of an empty volume.
+services:
+  kb-db:
+    image: pgvector/pgvector:pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+    container_name: kb-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kb
+      POSTGRES_DB: kb
+      POSTGRES_PASSWORD: ${KB_DB_PASSWORD:?set KB_DB_PASSWORD in .env}
+      TZ: Europe/Berlin
+    volumes:
+      - kb-pgdata:/var/lib/postgresql
+      - ./schema:/docker-entrypoint-initdb.d:ro
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kb -d kb"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - kb-internal
+
+networks:
+  kb-internal:
+    internal: true
+
+volumes:
+  kb-pgdata:
+    name: kb-pgdata

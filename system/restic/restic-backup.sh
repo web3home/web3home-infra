@@ -26,6 +26,7 @@ POSTGRES_DBS=(
   "mattermost|mattermost-db|mattermost_user|mattermost|/srv/dm/services/mattermost-db/mattermost.sql"
   "serytemura|serytemura-postgres|medusa|medusa|/srv/dm/services/serytemura-db/medusa.sql"
   "nextcloud|nextcloud-pg|nextcloud|nextcloud|/srv/dm/services/nextcloud-db/nextcloud-pg.sql"
+  "kb|kb-db|kb|kb|/srv/dm/services/kb-db/kb.sql"
 )
 
 SQLITE_DBS=(
