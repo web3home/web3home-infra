@@ -77,7 +77,7 @@ def main():
     psql = shlex.split(a.psql)
 
     def q(sql):
-        return subprocess.run(psql + ["-At", "-R", "\x1e", "-c", sql], check=True, capture_output=True, text=True).stdout
+        return subprocess.run(psql + ["-At", "-R", "\x1e", "-c", sql], check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
 
     ctype = q("SELECT data_type FROM information_schema.columns WHERE table_name = 'oc_cards' AND column_name = 'carddata'").strip("\x1e\n ")
     col = "convert_from(c.carddata, 'UTF8')" if ctype == "bytea" else "c.carddata"
