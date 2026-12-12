@@ -1,0 +1,59 @@
+# kb-mcp: tool server giving AI clients (Open WebUI, Mattermost Agents, future models)
+# read-only access to the kb catalog. No published ports; clients reach it on the Docker networks
+# below with a bearer token, either as MCP (http://kb-mcp:8000/mcp) or as an OpenAPI tool server
+# (spec at http://kb-mcp:8000/openapi.json, calls POST /tools/<name>).
+#
+# .env (not in git):
+#   KB_MCP_DB_PASSWORD=...   password of database role kb_mcp (schema 004); set it in the database with:
+#     . ./.env && printf "ALTER ROLE kb_mcp PASSWORD '%s';\n" "$KB_MCP_DB_PASSWORD" | docker exec -i kb-db psql -U kb -d kb -q
+#   KB_MCP_TOKEN=...         bearer token clients must send
+#   KB_NC_URL=https://...    optional: Nextcloud base URL; answers then link files as <url>/f/<file id>
+services:
+  kb-mcp:
+    build:
+      context: ../../tools/kb
+      dockerfile_inline: |
+        FROM python:3.13-slim
+        RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client \
+            && rm -rf /var/lib/apt/lists/*
+        RUN pip install --no-cache-dir "mcp>=2.3,<3"
+        COPY kbtools.py kb_mcp.py /app/
+        WORKDIR /app
+        USER 65534:65534
+        CMD ["python", "-u", "kb_mcp.py"]
+    image: kb-mcp:local
+    container_name: kb-mcp
+    restart: unless-stopped
+    environment:
+      KB_PSQL: "psql -h kb-db -U kb_mcp -d kb"
+      PGPASSWORD: ${KB_MCP_DB_PASSWORD:?set KB_MCP_DB_PASSWORD in .env}
+      KB_MCP_TOKEN: ${KB_MCP_TOKEN:?set KB_MCP_TOKEN in .env}
+      KB_MCP_ALLOWED_HOSTS: "kb-mcp:8000"
+      KB_NC_URL: ${KB_NC_URL:-}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 2)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - kb
+      - llm
+      - ai-link
+
+networks:
+  kb:
+    external: true
+    name: kb_kb-internal        # kb-db
+  llm:
+    external: true
+    name: llm_llm-internal      # open-webui
+  ai-link:
+    external: true
+    name: ai-link               # mattermost-app (Agents plugin, later)

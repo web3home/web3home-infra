@@ -5,7 +5,8 @@ For every photo/video under the --include folders it records, as a kb manifest l
   size, sha256, file time, EXIF capture time (else a date in the file name, else the
   folder scheme YYYY/MM.DD_Label or YYYY.MM_Place, else file time), GPS, camera,
   dimensions, duration, the folder label, the nearest city (offline, GeoNames cities1000)
-  and, with --faces, the Recognize face clusters found in the picture.
+  and, with --nc-user, the Nextcloud file id (for links) and the Recognize face clusters
+  found in the picture.
 
 Incremental: hash and EXIF are cached by (size, mtime) in --work, so re-runs read only new
 or changed files. Nothing is written to the files. Needs exiftool; stdlib only otherwise.
@@ -27,12 +28,13 @@ import tempfile
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 
-PRODUCER = "nc_media_scan 1.2"
+PRODUCER = "nc_media_scan 1.4"
 PHOTO = {"jpg", "jpeg", "jfif", "heic", "heif", "png", "webp", "gif", "tif", "tiff", "dng", "cr2", "nef", "arw", "bmp"}
 VIDEO = {"mp4", "mov", "m4v", "3gp", "avi", "mkv", "webm", "mts", "m2ts", "wmv", "mpg", "mpeg"}
 TAGS = ["DateTimeOriginal", "CreateDate", "OffsetTimeOriginal", "GPSLatitude", "GPSLongitude",
         "Make", "Model", "ImageWidth", "ImageHeight", "Duration", "MIMEType"]
-EXCLUDED_FEATURES = {"PPLX", "PPLH", "PPLQ", "PPLW", "PPLCH"}  # city sections, historical, abandoned
+EXCLUDED_FEATURES = {"PPLH", "PPLQ", "PPLW", "PPLCH"}  # historical, abandoned, destroyed
+SECTION = "PPLX"  # city sections: used to locate a point, never shown as the place name
 BIG_KM, FAR_KM = 40.0, 60.0
 
 
@@ -117,7 +119,7 @@ class Places:
                 lat, lon = float(c[4]), float(c[5])
                 # lat, lon, name, country, population, admin1, admin2, admin3
                 self.grid[(math.floor(lat), math.floor(lon))].append(
-                    (lat, lon, c[1], c[8], int(c[14] or 0), c[10], c[11], c[12]))
+                    (lat, lon, c[1], c[8], int(c[14] or 0), c[10], c[11], c[12], c[7] == SECTION))
 
     @staticmethod
     def km(a, b, c, d):
@@ -148,14 +150,36 @@ class Places:
         # round a district or suburb up to its city: a much bigger place nearby that lies in the
         # same administrative area (finest admin level both carry), e.g. Berlin-Buch -> Berlin,
         # but Bernau (Brandenburg) stays Bernau and Esslingen stays Esslingen.
-        big = [x for x in cand if x[0] <= BIG_KM and x[1][4] >= max(100_000, 5 * p[4]) and self.same_area(p, x[1])]
+        big = [x for x in cand if x[0] <= BIG_KM and not x[1][8] and x[1][4] >= max(100_000, 5 * p[4])
+               and self.same_area(p, x[1])]
         if big:
             d, p = max(big, key=lambda x: x[1][4])
+        elif p[8]:  # a city section with no parent city found: name the nearest real place instead
+            real = [x for x in cand if not x[1][8]]
+            if not real:
+                return None
+            d, p = min(real, key=lambda x: x[0])
         return {"city": p[2], "country": p[3], "dist_km": round(d, 1),
                 "home": (p[2].casefold(), p[3]) == self.home}
 
 
-# ---------- faces ----------
+# ---------- Nextcloud database ----------
+def load_fileids(psql, user):
+    """path below the user's files/ -> Nextcloud file id, from the user's home storage."""
+    u = user.replace("'", "''")
+    sql = ("SELECT fc.path, fc.fileid FROM oc_filecache fc JOIN oc_storages s ON s.numeric_id = fc.storage "
+           f"WHERE s.id IN ('home::{u}', 'object::user:{u}') AND fc.path LIKE 'files/%'")
+    out = subprocess.run(shlex.split(psql) + ["-At", "-F", "\x1f", "-R", "\x1e", "-c", sql],
+                         check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+    ids = {}
+    for rec in out.split("\x1e"):
+        rec = rec.strip("\n")
+        if "\x1f" in rec:
+            path, fid = rec.rsplit("\x1f", 1)
+            ids[path[len("files/"):]] = int(fid)
+    return ids
+
+
 def load_faces(psql, user):
     u = user.replace("'", "''")
     sql = ("SELECT fc.path, d.cluster_id, coalesce(c.title, ''), d.x, d.y, d.width, d.height "
@@ -209,7 +233,8 @@ def main():
     ap.add_argument("--work", required=True, help="private directory for cache and manifest")
     ap.add_argument("--geonames", help="GeoNames cities1000.txt for GPS -> city")
     ap.add_argument("--home", default="Berlin,DE", help="home city,country code")
-    ap.add_argument("--faces-user", help="Nextcloud user id: add Recognize faces")
+    ap.add_argument("--nc-user", "--faces-user", dest="nc_user",
+                    help="Nextcloud user id: add file ids (for links) and Recognize faces")
     ap.add_argument("--nc-psql", default="docker exec -i nextcloud-pg psql -U nextcloud -d nextcloud")
     ap.add_argument("--exiftool", default="exiftool")
     ap.add_argument("--tz", default="Europe/Berlin")
@@ -255,7 +280,8 @@ def main():
     cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
     home_city, home_cc = (a.home.split(",") + ["DE"])[:2]
     places = Places(a.geonames, home_city, home_cc) if a.geonames else None
-    faces = load_faces(a.nc_psql, a.faces_user) if a.faces_user else {}
+    faces = load_faces(a.nc_psql, a.nc_user) if a.nc_user else {}
+    fileids = load_fileids(a.nc_psql, a.nc_user) if a.nc_user else {}
 
     todo = []
     for rel, kind, inc in files:
@@ -315,6 +341,9 @@ def main():
             if c["size"] == 0:
                 meta["empty"] = True
                 stats["empty files"] += 1
+            if rel in fileids:
+                meta["nc_fileid"] = fileids[rel]
+                stats["with file id"] += 1
             fc = faces.get(rel)
             if fc:
                 meta["faces"] = fc
