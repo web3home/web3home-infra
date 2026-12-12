@@ -19,6 +19,7 @@ services:
       -fa on
       -ot per_layer_token_embd=CPU
       -c 131072
+      --kv-unified
       --parallel 2
       --image-min-tokens 1024
       --host 0.0.0.0
@@ -35,7 +36,7 @@ services:
       - ai-link
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui@sha256:8b432fe0a65b91116afc7961365c6cca5379cc923171386a96691f3471f3cae9
+    image: ghcr.io/open-webui/open-webui:v0.13.4@sha256:d5168bfbc28609eff5bea1b438dd864cf64d185cf6582c02244865e18385b901
     container_name: open-webui
     restart: unless-stopped
     depends_on:
