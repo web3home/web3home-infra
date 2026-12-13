@@ -72,7 +72,7 @@ services:
     build:
       context: .
       args:
-        NEXTCLOUD_IMAGE: nextcloud:35@sha256:d88929dc8386420b8963f86cabb667fdaf733eef9dcf8fc98e226801a32c023c
+        NEXTCLOUD_IMAGE: nextcloud:35@sha256:5431512180199cf20f008e51f364399d277f532ccbf1c61dec6ea4f98959d378
     container_name: nextcloud-app
     restart: unless-stopped
     depends_on:
@@ -100,7 +100,7 @@ services:
     build:
       context: .
       args:
-        NEXTCLOUD_IMAGE: nextcloud:35@sha256:d88929dc8386420b8963f86cabb667fdaf733eef9dcf8fc98e226801a32c023c
+        NEXTCLOUD_IMAGE: nextcloud:35@sha256:5431512180199cf20f008e51f364399d277f532ccbf1c61dec6ea4f98959d378
     container_name: nextcloud-cron
     restart: unless-stopped
     depends_on:
