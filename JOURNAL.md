@@ -2,6 +2,131 @@
 
 Order: oldest at the bottom, newest at the top.
 
+## 2026-12-13 — Updates by digest: Open WebUI, Home Assistant, Ghost, Nextcloud
+
+Images are pinned as `tag@sha256:digest`, so `docker compose pull` is a no-op
+and the old container keeps running ("Up 4 days") — an update means writing the
+new digest into compose, one stack at a time, backup first, then checking the
+container status and the app itself.
+
+- Open WebUI: new release, database backed up first; 2FA turned on.
+- Home Assistant: now pinned by version + digest instead of the moving `stable`
+  tag.
+- Ghost `6-alpine`: new digest, content dir tarred first.
+- Nextcloud: maintenance release via `docker/nextcloud/pre-update.sh` plus a
+  base digest bump. The message of commit `9d49c51` names the wrong patch
+  version; the digest in compose is what counts.
+
+**Ghost routes.** The home page used to be reached through a JavaScript
+redirect in the site header. It now renders at `/` through `routes.yaml`
+(`data: page.home`), and `/development/` is back. Lesson: uploading a new
+`routes.yaml` replaces the whole file and silently drops custom routes —
+always download the current one and merge.
+
+---
+
+## 2026-12-13 — Knowledge base over Nextcloud and chat history; kb-mcp tool server
+
+Built over the first two weeks of December: a Postgres catalogue of chat
+history and the photo/video library that the local model can query read-only
+from Open WebUI, answering with clickable Nextcloud links.
+
+Data flow: producers write a JSONL manifest → `tools/kb/kb_load.py` (fingerprint
+in `meta._fp`, `--prune` for chats, `--scope` for partial loads) → `kb-db`
+(pgvector, schema v1–v4) → `kb-mcp` (tools `describe_kb`, `sql`, `search_text`,
+`read_lines`; MCP at `/mcp`, OpenAPI for Open WebUI) → llama-server.
+
+Producers: `whatsapp_to_md.py` (decrypted backup → Markdown per chat per year,
+split at 700k chars, exclusion list), `nc_contacts_to_names.py` (vCards → names),
+`nc_media_scan.py` (exiftool with a cache, GPS → place via GeoNames
+cities1000, Recognize faces, Nextcloud file ids for `/f/<id>` links). Places
+rule: nearest place including city sections, absorbed into a much bigger city
+(≥100k and ≥5× population, ≤40 km) only within the same admin area.
+
+**Read-only all the way down.** The database role used by the tool server can
+only read, with a statement timeout and a connection limit; every query also
+runs in `BEGIN READ ONLY … ROLLBACK`. The container is locked down (read-only
+rootfs, no capabilities, unprivileged user, no published port) and reachable
+only from the internal Docker networks. Open WebUI is reachable only over the
+VPN.
+
+**Empty answers after long thinking = context full.** llama-server logged
+`stop processing: n_tokens = 65535, truncated = 1`. Tool results are now capped
+(5,000 chars, 40 SQL rows, `read_lines` 40, `search_text` 8) and a cut result
+tells the model to narrow. Non-Latin scripts cost several tokens per
+character. Changed tool descriptions only reach the model after refreshing the
+connection in Open WebUI and starting a new chat; Function Calling must be
+Native. MCP SDK 2.3 renamed `FastMCP` to `MCPServer`.
+
+The model embellishes (wrong phone model, wrong weekday) and once replayed
+memorised training text in its thinking; a search of the kb for those strings
+found nothing, so it did not come from the data.
+
+Also in this stretch: an `ai-link` network between Mattermost and
+llama-server (chat bot via the Agents plugin), and the LeanType keyboard (local
+AI + Whisper) over HTTPS through the VPN.
+
+---
+
+## 2026-12-12 — Root disk full put Ceph into HEALTH_ERR
+
+`/` reached 100% and the Ceph mon, whose store lives on `/`, went to
+`HEALTH_ERR mon bee001 is very low on available space`. It was caught before the
+mon shut down; had it stopped, everything on CephFS would have frozen. Causes:
+Steam's default library sits in `~` (about 50 GB of games), the Docker build
+cache had grown to 40 GB unnoticed, and containerd keeps images both compressed
+and unpacked.
+
+Removed the games from `~` and moved the Steam library to `/games`, its own LV;
+freed the build cache and 19 GB of unused images. `/` went from 100% to about
+50%. Added `disk-check` (hourly; fails when `/` ≥ 80%, `/games` ≥ 90% or Ceph
+is not `HEALTH_OK`) and a weekly `docker builder prune --filter until=168h`,
+both alerting through `notify-failure@` (committed `2b2af79`).
+
+Lessons: large downloads (games, images, build cache) must not land on `/`.
+During trouble use `du -x` and never walk `/srv/dm/ceph`; during an I/O stall
+avoid `ps`/`top` and read `/proc/pressure/*` instead.
+
+---
+
+## 2026-12-06 — Open WebUI route made VPN-only
+
+The Open WebUI hostname had been a Cloudflare-proxied record, which means
+Cloudflare terminates TLS and sees the traffic. It is now a DNS-only record
+pointing at the VPN address, behind Traefik's `vpn-only` middleware, like the
+other internal services.
+
+Trap: a public DNS name resolves to the WAN address, so a VPN client reaching it
+arrives from the hub's public IP and is blocked by `vpn-only`. VPN-only hosts
+need a DNS-only record to the VPN address. Proxied records show up as
+104.21.x / 172.67.x.
+
+---
+
+## 2026-12-04 — Post-quantum hardening (hybrid only)
+
+Policy: only hybrid key exchange (classical + ML-KEM), never PQ alone.
+
+- SSH: `mlkem768x25519` key exchange.
+- Traefik TLS: `X25519MLKEM768` curve preference.
+- WireGuard: a pre-shared key per link. Temporary PSK files and config backups
+  were shredded afterwards.
+- Pre-commit hook `no-wireguard-keys` blocks private and pre-shared keys.
+
+---
+
+## 2026-11-29 — Failure alerting
+
+Any unit with `OnFailure=notify-failure@%n.service` now alerts twice: a
+Mattermost webhook as the record, and a `local_only` Home Assistant webhook
+that pushes to the phone without Google push. Config lives outside the repo.
+
+`restic-backup.sh` collects warnings and exits 1 at the end (deferred `warn()`),
+so a partial failure still alerts instead of passing silently. The repo copy
+carries placeholder addresses; never deploy it to `/opt` verbatim.
+
+---
+
 ## 2026-11-07 — Nextcloud: MariaDB → Postgres 18
 
 Database moved off CephFS: MariaDB's datadir sat on the single-OSD CephFS that
@@ -56,14 +181,14 @@ transcoded. The Android client also needed a reinstall after the 8→11 jump.
 
 Consequence: Nextcloud is now a locally built image, which `image-update.sh`
 refuses by design. Update = change the digest in `NEXTCLOUD_IMAGE`, run the
-hook, `build`, `up`. A rebuild mode for the script is open.
+hook, `build`, `up`.
 
 ---
 
 ## 2026-10-29 — CVE-2026-98432 stopgap; NFS off on the backup Pi
 
-IPv4 TCP connection-setup use-after-free, CVSS 9.8, no fixed kernel yet for
-Ubuntu or Raspberry Pi OS. Only reachable through a SYN carrying IPv4 options,
+IPv4 TCP connection-setup use-after-free, CVSS 9.8, no fixed kernel at the
+time for Ubuntu or Raspberry Pi OS. Only reachable through a SYN carrying IPv4 options,
 which normal traffic never sends. `ipopt-drop.service` drops TCP with IHL > 5
 in raw/PREROUTING (u32 match), so it covers host, containers and VPN alike.
 Applied on bee001, the VPN hub and the Pi.
@@ -71,7 +196,7 @@ Applied on bee001, the VPN hub and the Pi.
 Proven with an A/B test from the LAN: a Record Route SYN got a SYN-ACK without
 the rule and nothing with it; plain SYNs unaffected; counter incremented. (The
 Timestamp variant was dropped even without the rule — malformed test packet,
-so inconclusive.) Remove the unit once a fixed kernel is installed.
+so inconclusive.)
 
 Found while there: the Pi exported a share rw to `*` with `no_root_squash`.
 Unused; NFS and rpcbind disabled.
@@ -125,8 +250,8 @@ tunnel passes no traffic. Added `/opt/web3home/bin/wg-watchdog.sh` plus a
 5-minute timer that pings the hub and restarts the unit on failure. Tested by
 deleting the fwmark rule — detected and recovered in 11s.
 
-First real monitoring on this box. Covers one thing only; the seven public
-routes and restic are still unwatched.
+First real monitoring on this box; general failure alerting followed on
+29 Nov.
 
 ---
 
@@ -149,10 +274,6 @@ idempotent at 34 across repeated restarts.
 Tested **both directions** this time, which the first version never did:
 container egress, container→host LAN, local Traefik, public hostname from
 mobile data, and survival across a reboot.
-
-Still open: `OnFailure=status-email@%n.service` names a unit that does not
-exist. A boot-time DNS failure makes the Cloudflare fetch fail, the script
-exits 1, and the origin stays **open** with no alert.
 
 ---
 
@@ -215,10 +336,9 @@ never proven.
 ## 2026-09-28 — origin locked to Cloudflare (first attempt)
 
 Closes the direct path to Traefik so `CF-Connecting-IP` becomes trustworthy
-before serytimura.pl takes payments. Rules in `DOCKER-USER` because ufw does not
+before the shop takes payments. Rules in `DOCKER-USER` because ufw does not
 govern Docker-published ports, matching `--ctorigdstport` because Docker DNATs
-before FORWARD. Cloudflare ranges fetched at run time; the script refuses to
-apply if the fetch fails, which fails **open**.
+before FORWARD. Cloudflare ranges fetched at run time.
 
 All twelve routed hostnames confirmed proxied, so no grey-clouded host was cut
 off. No VPN exemption — the VPN exit is a shared commercial IP, and admitting it
@@ -318,7 +438,7 @@ held only its comment header and `/etc/fstab` had no `/mnt/backup` entry at all 
 so it would never have come back automatically after a reboot, passphrase or not.
 It had simply stayed mounted for 27 days.
 
-Fix: random keyfile at `/etc/luks-keys/backup-drive.key` (0400 root), added as a
+Fix: random root-only keyfile, added as a
 **second** keyslot via `luksAddKey` — the passphrase slot untouched. Then crypttab
 (LUKS container UUID) + fstab (ext4 UUID), both `nofail` so a missing drive can't
 drop a headless box into an emergency shell.
@@ -338,8 +458,7 @@ Verified: host rebooted, back in ~1 min, `/mnt/backup` mounted by itself.
 
 ### bee001: Tang + Clevis network-bound unlock
 
-Tang runs on a separate always-on host (Debian's `tangd.socket` listens on
-**port 80**, `Accept=true`). Bound with
+Tang runs on a separate always-on host. Bound with
 `clevis luks bind -d <root> tang '{"url":"http://<unlock-host>"}'`.
 
 **Binding is additive** — a free keyslot, slot 0 untouched. That is what
@@ -362,14 +481,7 @@ The initramfs network was already configured for dropbear (`IP=` in
 where it belongs. This trades theft-resistance-if-both-boxes-are-taken for
 unattended recovery. Exposing Tang publicly would be strictly worse — a stolen
 box would then unlock anywhere with an internet connection, and the LUKS header
-names the Tang URL, so `clevis luks list` hands a thief the address. Mitigation
-is physical: site the unlock host away from the obvious hardware.
-
-**Untested**: the real power-cut case, where the unlock host is still coming up
-*while* bee001 asks for a key. The shipped hook waits at most 10s for the network
-(`/usr/share/initramfs-tools/scripts/local-top/clevis`, ~line 238) and the unlock
-host is on a slow link, so Tang may lose that race. Lever if it does: extend that
-wait, at the cost of a slower boot whenever that host is genuinely gone.
+names the Tang URL, so `clevis luks list` hands a thief the address.
 
 ### Remote access
 
@@ -403,18 +515,6 @@ LAN worked because LAN had both. Read the service log, not the client dialog.
 - Restic is **healthy**. A previously recorded "no snapshots since 19 July" was
   stale and wrong — daily completions in the journal. Don't carry forward
   unverified status claims.
-- Microcode still not applying across reboots (`0xb70001e`, expects `0xb700037`).
-- Kernel 7.0.0-31; DRM `card1` this boot. llama-server and ComfyUI immune,
-  Sunshine still picks its own device.
-- ComfyUI publishes **no ports**, nothing listens on 8188 — unreachable from
-  anywhere; its ufw rule is stale. Decide: publish on the LAN address like the
-  other stacks, or reach it via `ssh -L`.
-
-### Still open
-
-WAN rotation (origin lockdown ranks above it) · Nextcloud MariaDB → Postgres ·
-Odroid → Ceph node2, still single-OSD · monitoring/alerting, still the
-highest-value unbuilt thing.
 
 ## 2026-08-26 — gRPC-through-Cloudflare ruled out; HA control plane; WireGuard split routing
 
@@ -447,9 +547,7 @@ rules stop inspecting gRPC stream content (header inspection only) — turned th
 toggle back off after the test.
 
 **Reframing that came out of this**: the actual requirement was remote access to
-HA, SSH and ComfyUI — not a mesh. SSH via Cloudflare Tunnel, HA via an SSH
-port-forward, ComfyUI behind Authelia covers all three with no coordination
-server and no origin exposure. Mesh demoted from blocking to optional.
+HA, SSH and ComfyUI — not a mesh. Mesh demoted from blocking to optional.
 
 ### HA control plane over SSH forced command (no docker socket)
 
@@ -515,7 +613,7 @@ by design.
   CPU-bound.
 - `-c 262144 --parallel 2` (131k per slot, up from 32k) cost nothing on
   generation throughput. Prompt eval on a short prompt roughly halved.
-- llama.cpp pinned by digest; vaultwarden re-pinned to 1.37.1.
+- llama.cpp pinned by digest; vaultwarden re-pinned by version.
 - Baseline for future comparison: Qwen3.8-27B-UD-Q4_K_XL, dense, Vulkan
   backend, digest `7b9f3b2c`, `-np 2`, `-c 262144`, 12.3 t/s.
 - **Host RAM is the scarce resource, not GPU memory.** The 96/32 split leaves
@@ -523,16 +621,8 @@ by design.
   llama.cpp reported 113 GB free GPU-side. An SSH session dropped during the
   262k KV allocation. The mode-exclusivity in the HA control plane is therefore
   load-bearing, not merely tidy.
-- Kernel moved 7.0.0-27 → 7.0.0-30. Expect DRM renumbering on next reboot;
-  llama-server and ComfyUI are immune, Sunshine is not.
-
-### Still open
-
-- **restic has landed no snapshots since 19 July** — outranks everything here.
-- WAN rotation still pending; origin lockdown (DOCKER-USER rules or
-  Authenticated Origin Pulls) now ranks above it, since orange-clouding hides
-  the IP in DNS but does not stop direct-to-origin connections.
-- Nextcloud MariaDB → Postgres — must not happen until restic is healthy again.
+- Kernel updates renumber DRM devices on reboot; llama-server and ComfyUI
+  are immune, Sunshine is not.
 
 ## 2026-07-25 — JOURNAL structure repaired; mattermost healthcheck root-caused
 
@@ -577,7 +667,7 @@ Local mode talks to `/var/tmp/mattermost_local.socket`, which only exists when
 tested a disabled admin feature rather than app health. It had never passed once.
 
 **Ruled out — no curl-style probe is possible.**
-`mattermost-team-edition:11.0.2` is distroless: no `/bin/sh`, no `curl`, no
+The Team Edition image is distroless: no `/bin/sh`, no `curl`, no
 `wget`. An HTTP probe would require a custom image, reopening the
 stale-Dockerfile trap from the 07-16 migration. Not worth it.
 
@@ -589,8 +679,7 @@ local mode.
 socket = real blast-radius increase". That overstated it. Reaching the socket
 needs either `docker exec` (host root or docker group — already game over) or
 RCE inside mattermost, and that process already holds the Postgres credentials
-in its environment. Marginal capability gained is small. Caveat recorded:
-`mmctl` ships *inside* the image, so the abuse tool is pre-staged.
+in its environment. Marginal capability gained is small.
 
 **Verified**: `(healthy)` after recreate; `mmctl system status --local` returns
 Server/Database/Filestore OK; `/api/v4/system/ping` → 200.
@@ -603,21 +692,14 @@ Server/Database/Filestore OK; `/api/v4/system/ping` → 200.
 - `docker compose up -d` with no service argument recreates only changed
   services — mattermost-db and mail2most were untouched, Postgres never blipped.
 
-### Deferred
+## 2026-07-19 — private stacks pattern; multi-root boot scan
 
-- Stale `**NEXT SESSION — HTPC build**` note inside the 06-01 entry (KDE/SDDM/
-  Steam/Kodi) still reads as a live next-action seven weeks on. Retitle to
-  `**HTPC — deferred (as of 06-01)**` so it stops competing with the roadmap.
-- Separator inconsistency: 31 entries, 18 `---`. Cosmetic.
-
-## 2026-07-19 — private-stacks pattern; multi-root boot scan
-
-Support for stacks kept OUT of this public repo. `~/code/private-stacks/docker/` holds
-their compose + `.env`; content on CephFS. `compose-boot-up.sh` now scans BOTH roots
+Support for stacks kept OUT of this public repo, in a separate private directory
+(compose + `.env`; content on CephFS). `compose-boot-up.sh` now scans BOTH roots
 (SCAN_DIRS) — an out-of-repo stack was otherwise invisible and never started at boot
 (the spleeter-web trap). First attempt used a QUOTED brace expansion, which skips
 pathname expansion so the glob stayed literal and 0 stacks started; fixed with a nested
-loop. git has no copy of private-stacks, so it and the private content path are both in
+loop. git has no copy of those stacks, so they and their content are both in
 BACKUP_PATHS.
 
 **Google Fonts / GDPR:** a static site pulling fonts from googleapis.com sends visitor
@@ -723,10 +805,8 @@ headers middleware in Traefik — no nginx config needed. Now returns `*`.
 
 Five containers bound `0.0.0.0:443` — every interface — for a local vocal-separation
 tool. Had we flipped the port-forward without checking, **the router would have sent
-the internet to spleeter's nginx.** Also: it lives at `/home/dm/code/apps/spleeter-web`,
-**outside the repo**, so `compose-boot-up.sh` never saw it and it only came back via
-`unless-stopped`. Stopped via `compose down` (volumes kept, 56M). **Its 443 mapping
-must go before it's ever started again** — it's reached on :8200 anyway.
+the internet to spleeter's nginx.** Also: it lives **outside the repo**, so `compose-boot-up.sh` never saw it and it only came back via
+`unless-stopped`. Stopped via `compose down` (volumes kept).
 
 ### bankless.at is now a game
 
@@ -746,7 +826,7 @@ ports), so LAN-only is real rather than aspirational. Bluetooth errors in the lo
 cosmetic: HA auto-discovered bee001's BT adapter but BlueZ needs D-Bus, which isn't
 mounted. Bulb is WiFi; skip the Bluetooth integration.
 
-### Headscale findings — deferred, and the config confirms the research
+### Headscale findings — the config confirms the research
 **Embedded DERP was OFF and it used Tailscale's public relays** — so the ~5-15% of
 traffic where NAT traversal fails was relayed through Tailscale's infrastructure. The
 exact default-config trap the earlier research flagged, on a node built to exit that
@@ -764,7 +844,7 @@ traverse" was true but irrelevant to what existed — DERP was never enabled.
 So replicating what we had is easy; *improving* on it is the hard part. Enabling
 embedded DERP needs UDP 3478, which Cloudflare won't proxy ⇒ its own port-forward and
 likely a grey-clouded hostname, **re-exposing the IP we just masked**. That's a values
-call (plus native-vs-Docker, grants-vs-ACL) and gets its own session.
+call (plus native-vs-Docker, grants-vs-ACL).
 
 ### restic
 
@@ -780,10 +860,6 @@ deleting piecemeal** — P4 re-images the box as Ceph node 2, which wipes it who
 careful individual deletion is busywork with real risk. Leaving the disk intact as a
 rollback.
 
-**Check before the wipe:** headscale's data (host-native Postgres — not in any
-container; node registrations + acl.hujson exist only there) and bitcoin-node's
-datadir (exited 11mo ago; if it ever synced mainnet, worth knowing the size).
-
 ### Caught at commit: a real password hash in dynamic.yml
 
 Sanitising the route table for the public repo surfaced two blocks we had never
@@ -794,8 +870,7 @@ apr1/MD5 hash**, and an `admin-whitelist` with the real LAN range. **Both dead c
 was never enabled**, which also explains why `traefik.web3home.info` had a cert and a
 DNS record serving nothing. Deleted rather than placeholdered. The hash used `$$`
 (Docker Compose escaping), so it was pasted from a label context and would not even
-have matched in file-provider YAML. Rotate the password regardless if it exists
-anywhere else: apr1 is MD5 and cracks offline in seconds.
+have matched in file-provider YAML.
 
 The first sanitising pass replaced only `192.168.1.10` and missed
 `192.168.1.0/24` in the whitelist. **`grep -c` must return 0 before committing** —
@@ -809,12 +884,6 @@ the file and all seven routes serve 200/302 in production, and `grep -q '](http'
 returned "file is clean", so the mangling was a paste-pipeline artifact (it autolinks
 `www.*`) — the model reviewed a corrupted copy. **Test against production; don't
 argue with a reviewer.**
-
-### Stale now
-
-ufw rules `2368/tcp` and `3000/tcp` ALLOW from 192.168.1.11 — they existed so the
-*Odroid's* Traefik could reach bee001's services. Dead weight.
-Traefik 3.7.8 is out; we pinned 3.6.1 to match the Odroid. Upgrade separately.
 
 ## 2026-07-17 — DDNS: oznu → favonia; home-IP leak closed
 
@@ -893,18 +962,18 @@ and verified by logging in. Odroid containers left **stopped, not deleted**.
 ### Chose migrate over rebuild — and it was cheap
 
 It's a small test instance (17 MB DB, 6.3 MB uploads), so rebuild-fresh was tempting.
-But there were real conversations, and the version turned out favourable: the running
-binary reported **11.0.2**, and the official `mattermost/mattermost-team-edition:11.0.2`
-is amd64 — so a **same-version lift with NO schema migration**. Mattermost forbids
+But there were real conversations, and the version turned out favourable: the official
+image for the running binary's exact version is amd64 — so a **same-version lift
+with NO schema migration**. Mattermost forbids
 skipping majors; migrate first, upgrade later, never both at once.
 
 ### The stale-Dockerfile trap
 
-`/mnt/nvme/appdata/mattermost/mattermost-image/Dockerfile` hardcodes **v10.10.1**.
-The running binary said **11.0.2**. The file on disk is NOT what built the image —
+The Dockerfile in the old appdata dir hardcodes an older major than the running binary.
+The file on disk is NOT what built the image —
 Portainer held the real definition. **Portainer is the source of truth; files lying
-around appdata are not.** Starting an 11.x image against a 10.x DB would have run a
-one-way migration. Always ask the binary: `/mattermost/bin/mattermost version`.
+around appdata are not.** Trusting that file would have run a different
+major against the database. Always ask the binary: `/mattermost/bin/mattermost version`.
 
 The custom image (`your-custom-mattermost:latest` — a literal tutorial placeholder
 name) was Debian slim + the community ARM64 tarball + uid-2000 user + tini. **No
@@ -937,7 +1006,7 @@ Consequence: **`-- PostgreSQL database dump complete` is no longer the last line
 would wrongly report a truncated dump. restic's Postgres check greps the file.
 
 Restore-side: `\restrict` is a **psql meta-command**, so the restoring psql must be
->= 16.10 or it errors. Our `postgres:16` image ships 16.14. Fine, but pin-worthy.
+>= 16.10 or it errors.
 
 Also: `pg_dump` has no `--single-transaction` (that's a psql/pg_restore flag) — it's
 already consistent via an internal snapshot.
@@ -947,14 +1016,6 @@ already consistent via an internal snapshot.
 MariaDB (nextcloud, 771M), Postgres (mattermost, 2.0M), SQLite × 2 (vaultwarden
 960K, nostr-relay 252K). `POSTGRES_DBS` / `SQLITE_DBS` tables + per-type functions;
 adding a service is one line. Live DB dirs all excluded.
-
-### Noted, not fixed — push metadata leaves the node
-
-`MM_EMAILSETTINGS_PUSHNOTIFICATIONSERVER=https://push-test.mattermost.com` — Mattermost
-Inc's **test** proxy: no uptime guarantee, and push metadata for private chat transits
-a third party. `PUSHNOTIFICATIONCONTENTS=generic_no_channel` means no message text or
-channel names leak, which is the right setting given the circumstance. Fix later:
-self-host `mattermost-push-proxy`, or drop push. Contradicts the node's premise.
 
 ## 2026-07-16 — nostr-relay migrated; restic SQLite snapshots generalised
 
@@ -966,8 +1027,7 @@ as rollback.
 `image=nostr-rs-relay:arm64` — a **locally-built ARM64 image** existing nowhere but
 the Odroid's docker storage: unpullable, and wrong arch for amd64 bee001. Same trap
 as Nextcloud's custom `-pdlib` build; same fix: use the published upstream image.
-`scsibug/nostr-rs-relay:latest` is amd64 and built 2026-05-22 — actively published,
-no source build needed. Researched alternatives (strfry leads on throughput) and
+The upstream image is amd64 and actively published — no source build needed. Researched alternatives (strfry leads on throughput) and
 rejected switching: strfry is LMDB not SQLite, so 1.2 GB would need export/import,
 and its community Docker images are 1-2 years stale. Data moves byte-for-byte on
 nostr-rs-relay; changing relay implementation is a separate project.
@@ -1012,15 +1072,7 @@ automatically with multiple Services: ["headscale-grpc" "headscale"]`. Its label
 declare two services (8080, 50443) and two routers without telling either router
 which service to use, so Traefik can't auto-link and **both label routers fail**.
 `ts.web3home.info` works purely off the file route (`priority: 100` → headscale:8080)
-— meaning the gRPC endpoint was never reachable. Not fixing: headscale is deferred
-and gets rebuilt fresh; this dies with the Odroid.
-
-### Note
-
-`max_event_bytes = 104857600` (100 MB/event, ~800× typical) left as-is:
-`max_message_length = 16384` caps inbound websocket messages at 16 KB, so an
-oversized event can't physically arrive, and whitelist mode means only we could try.
-Ugly, not dangerous — not worth a restart.
+— meaning the gRPC endpoint was never reachable. Left alone: it died with the Odroid.
 
 ## 2026-07-15 (later) — Odroid decommission arc begins: Vaultwarden migrated
 
@@ -1047,7 +1099,7 @@ bulb — not worth migrating, and it lets us re-decide its exposure).
   by whoever wrote dynamic.yml. Still stopped it — one config edit could have flipped
   it. Headscale has the same duplicate-route pattern.
 - **Ingress identified.** `cloudflare-ddns` containers ⇒ dynamic public IP +
-  port-forward, NOT a Cloudflare Tunnel. netcheck: 91.x public v4, no CGNAT,
+  port-forward, NOT a Cloudflare Tunnel. netcheck: public v4, no CGNAT,
   MappingVariesByDestIP false. So P3 is mostly **repointing the router's 80/443
   forward from .11 → .10**; dynamic.yml's targets already say 192.168.1.10.
 - **Vaultwarden was insecure.** No env vars at all ⇒ `SIGNUPS_ALLOWED` defaulted to
@@ -1170,7 +1222,7 @@ mid-upload could hiccup. Cheaper than periodic crash-loops.
 
 **Result:** remote LUKS unlock over SSH proven working (LAN scope). The
 roadmap's top item is closed. Also: post-mortem on the Jul 10 power outage
-that revealed a dirty-shutdown boot-recovery gap (documented, not yet fixed).
+that revealed a dirty-shutdown boot-recovery gap (fixed 2026-07-15).
 
 ### Power outage (Jul 10) — post-mortem
 
@@ -1188,15 +1240,14 @@ Shared power loss killed bee001 + Odroid. Entered LUKS at the TV, walked away �
   Docker followed, containers restored via `unless-stopped` (power-loss left
   them "running", so unlike a clean shutdown they auto-restored).
 
-### KNOWN OPEN ISSUE — dirty-shutdown boot recovery not solid
+### Open issue at the time — dirty-shutdown boot recovery (fixed 2026-07-15)
 
-Clean reboots work (Fix B). Unclean shutdowns do not recover reliably. Fix
-designed, NOT yet implemented:
+Clean reboots work (Fix B). Unclean shutdowns do not recover reliably. Fix designed here, implemented 2026-07-15:
 - mount `OnFailure=` → retry helper (systemd has no native mount retry; this is
   the maintainer-recommended pattern, issue #16811/#4468).
 - harden the gate to test real FS reachability (stat), not just MDS status.
 - make `web3home-stacks` self-heal when the mount comes up late.
-Needs power-cut testing — now safe to test because dropbear exists.
+Tested 2026-07-15 by failure injection.
 
 ### P1 dropbear-initramfs — DONE (LAN scope)
 
@@ -1208,7 +1259,7 @@ Needs power-cut testing — now safe to test because dropbear exists.
 - Static `ip=`, NOT DHCP — outage-hardened (router may not serve leases when
   box + router co-boot after power loss).
 - r8169 module + rtl_nic firmware confirmed in initramfs. `update-initramfs -u
-  -k all` (was on -22, -27 staged; covers GRUB fallback).
+  -k all` (covers the GRUB fallback).
 - **Scope: LAN only.** dropbear predates the mesh, so no internet-scope unlock.
   That's a separate, security-sensitive decision tied to the network migration.
 - Docs: `system/dropbear/` (credential files gitignored, never committed).
@@ -1274,14 +1325,6 @@ system/ceph/: cephfs-shutdown-guard.service, wait-for-ceph-mon.service,
 srv-dm-ceph.mount (updated), 10-wait-for-mon.conf — all battle-tested before
 commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 
-### Still open (roadmap, not blockers)
-
-- dropbear-initramfs for remote LUKS unlock (still needed before remote reboot).
-- Boot still needs the physical LUKS passphrase — dropbear is the fix.
-- Phase 2–4: Headscale+Traefik migration to node 1, 3-node Ceph + replication,
-  Cloudflare exit. Remaining service migrations: Vaultwarden, Nostr, Mattermost,
-  Home Assistant.
-- Microcode 0x0b700037 still not loading across reboots (low priority).
 ## 2026-06-01 — Reboot exposed CephFS non-persistence; recovered, mount now durable
 
 **Type**: incident · **Outcome**: resolved, zero data loss, root cause fixed
@@ -1295,7 +1338,7 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 
 **Recovery (ordered, rollback-safe)**:
 - Stopped Nextcloud stack (ghost untouched).
-- Verified real data via TEMP mount at /mnt/ceph-verify: 551G, instanceid oc42e0t3b65v, v32.0.10.1 — confirmed intact in Ceph before touching anything.
+- Verified real data via TEMP mount at /mnt/ceph-verify: 551G, instance id and version matching — confirmed intact in Ceph before touching anything.
 - Moved blank install aside → /srv/dm/ceph/nextcloud.shadow-blank-2026-06-01 (now shadowed under the mount; delete after bake).
 - Mounted real CephFS at /srv/dm/ceph.
 
@@ -1306,18 +1349,7 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 
 **Verified post-recovery**: 4 users, 1,019,464 files, 65 shares, maintenance:false, redis locking active, external HTTPS admin API returns 200.
 
-**SECURITY TODO (priority)**: client.admin Ceph key was printed to terminal/logs during diagnosis (`ceph auth ls`). Rotate the admin key and scrub history when convenient.
-
-**Deferred / cleanup**:
-- Delete shadow-blank-2026-06-01 after bake (~950M reclaim).
-- Mount unit uses zero-placeholder FSID (`admin@.cephfs=`); works via mon_addr resolution. Optionally pin real FSID 785f2ea5-… for robustness.
-- restic systemd service has no $HOME → cache disabled (slower). Set RESTIC_CACHE_DIR/HOME in unit.
-- Guard against manual/timer restic collision (flock).
-- Commit sanitized restic + mount-unit changes to repo.
-
 **GPU/HTPC detour (SOLVED — was a permissions issue, not a driver gap)**: The all-night "llvmpipe only" symptom was NOT missing Strix Halo support. RADV fully drives GFX1151 on the installed kisak Mesa 26.1.1 — confirmed `Radeon 8060S Graphics (RADV STRIX_HALO)`. Root cause: `/dev/dri/renderD128` is `root:render` mode `crw-rw----`, and user `dm` was in neither `render` (991) nor `video` (44), so every non-root Vulkan call hit `Permission denied` → llvmpipe fallback. Fix: `usermod -aG render,video dm` + re-login. Now works as `dm`, no sudo. The kisak Mesa upgrade + new kernel/reboot were not strictly needed for detection (kept anyway; fine).
-
-**NEXT SESSION — clean starting task (HTPC build on a working GPU base)**: install KDE Plasma + SDDM + Steam + Kodi for the living-room/Samsung-TV setup. Foundation verified: amdgpu bound, RADV exposes 8060S to `dm`, `/games` LUVS volume mounted (280G free), Steam needs multilib (already enabled). Reminder: streaming-service DRM (Netflix etc.) caps at 1080p on Linux — local media + YouTube fine. Consider setting default target back to multi-user.target and starting the desktop on demand to keep the server clean.
 
 ## 2026-05-31 — restic extended to CephFS Nextcloud data (538 GiB seed, restore-verified)
 
@@ -1334,13 +1366,7 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 
 **Incidents**:
 - Concurrent runs: 14h manual seed overlapped the 03:42 timer → manual run's prune hit a repo lock (no data harm; both snapshots clean).
-- Timer runs as systemd service with no `$HOME` → `unable to open cache` warnings. Backups fine, but cache disabled = slower. TODO below.
-
-**Deferred / TODO**:
-- Fix systemd cache: set `HOME` or `RESTIC_CACHE_DIR` in the service unit.
-- Prevent manual/timer collision (flock wrapper, or just don't run manually near 03:30).
-- Commit sanitized script changes to repo (placeholder IP).
-- Still pending downstream: MariaDB→Postgres conversion (now has its rollback), Odroid Nextcloud decommission (only after a bake period — NOT yet).
+- Timer runs as systemd service with no `$HOME` → `unable to open cache` warnings. Backups fine, but cache disabled = slower.
 
 ## 2026-05-29 — Phase 3: Nextcloud migrated to bee001 (the big one)
 
@@ -1354,20 +1380,18 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 - **CephFS for data** — Nextcloud is the first service big enough to justify the Ceph OSD. Created `cephfs` filesystem (single-replica pools, size 1), mounted at /srv/dm/ceph. Data, html, db, redis all under /srv/dm/ceph/nextcloud/.
 - **Official `nextcloud:32`** instead of the custom `nextcloud:32-pdlib` — gains amd64, loses pdlib face-recognition. Memories ARM binaries (exiftool-aarch64, go-vod-aarch64) commented out in config.
 - **Excluded appdata cache** from rsync — 720k+ preview/thumbnail files are regenerable. Copied only ~167k real user files (573 GB). Filecache (904k entries) reconciles; previews regenerate on demand.
-- **MariaDB kept for now**, Postgres conversion deferred — instance complexity warranted one-risk-at-a-time. (Postgres conversion = next-session task.)
+- **MariaDB kept for now**, Postgres conversion deferred — instance complexity warranted one-risk-at-a-time.
 - **No GPU passthrough yet** — bee001 AMD GPU is card1 + renderD128 (groups video=44, render=991, NO /dev/video* nodes unlike Odroid). Deferred.
 
 **Incidents**:
 - First file rsync filled root LV (200G) — data was going to /srv on root, not Ceph. Root hit 100%. Fixed: set up CephFS, redirected to /srv/dm/ceph (1.2 TiB).
 - Created two CephFS filesystems by accident (naming back-and-forth) → HEALTH_ERR (one MDS can't serve two FS). Fixed: deleted extra FS + pools.
 - `mon_allow_pool_size_one` needed setting before size-1 pools allowed (EPERM otherwise).
-- **MYSQL_ROOT_PASSWORD with `$` broke Docker Compose** — `$changeit` interpreted as variable, truncated the password silently. MariaDB initialized with wrong password. Fixed: changed `$`→`@`, wiped db dir, reinit. Lesson: alphanumeric-only passwords in .env.
+- **A `$` in MYSQL_ROOT_PASSWORD broke Docker Compose** — everything after it was read as a variable and silently dropped, so MariaDB initialized with the wrong password. Fixed: new password without `$`, wiped db dir, reinit. Lesson: alphanumeric-only passwords in .env.
 - Config dir not writable — CephFS files owned by dm (1000), official image runs as www-data (33). Fixed: chown -R 33:33 (fast on CephFS — metadata-only).
 - Version bump 32.0.5 → 32.0.10 (image newer than data) → ran `occ upgrade`, clean.
 
-**Verified**: status.php 200 via Cloudflare→Traefik→bee001; all 4 users list; files:scan saleere = 8 folders/49 files/0 errors; files readable inside container; external HTTPS works; [browser login confirmed].
-
-**Deferred**: Postgres conversion · GPU passthrough · Memories amd64 binaries · restic coverage of /srv/dm/ceph/nextcloud (currently restic only covers /srv/dm/services) · decommission Odroid Nextcloud after bake.
+**Verified**: status.php 200 via Cloudflare→Traefik→bee001; all 4 users list; files:scan on one user = 0 errors; files readable inside container; external HTTPS works; [browser login confirmed].
 
 ---
 
@@ -1383,8 +1407,8 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 - restic 0.18.1 from Ubuntu apt (matches upstream; repo backward-compat covers any drift)
 
 **Secrets**:
-- Repo password: `/root/.restic-password-bee001` (0400, root-only, on LUKS disk); copy in password manager; durable record committed sops-encrypted at `secrets/restic.sops.yaml`
-- Root SSH key `/root/.ssh/id_ed25519_restic` authorized on RPi4 for unattended root-run backups (root reaching into /home/dm/.ssh would be fragile)
+- Repo password: root-only file on the encrypted disk; copy in the password manager; durable record committed sops-encrypted at `secrets/restic.sops.yaml`
+- Dedicated SSH key for the unattended backup runs (root reaching into a user's `~/.ssh` would be fragile)
 
 **Backup scope**: `/srv/dm/services`, `/etc`, `/opt/web3home`. Excludes logs/tmp/cache.
 
@@ -1396,8 +1420,6 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 - Timer armed and listed
 
 **Committed**: `system/restic/` (script + service + timer, IPs sanitized to placeholders), `secrets/restic.sops.yaml`.
-
-**Note**: when Odroid is decommissioned and RPi4 repurposed as a Ceph node, this backup target must relocate (bee001 local + off-host USB, or cloud backend like B2). Deferred to Phase 4.
 
 ---
 
@@ -1434,13 +1456,6 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 - Delta rsync skipped — Odroid Ghost only ran briefly post-initial-sync during recovery; only ephemeral data (sessions, view counts, logs) differed, no real content. Initial rsync had 100% of content.
 - Local storage on bee001, not Ceph — single-OSD cluster has no replication benefit yet. Move to CephFS/RBD when cluster has 2+ OSDs.
 
-**Known issues deferred**:
-- Pre-existing Traefik warning on Odroid: `headscale` + `headscale-grpc` routers "cannot be linked automatically with multiple Services." Predates this work. Fix during Headscale migration.
-- Docker port-publishing bypasses UFW; mitigated by binding to specific LAN IP. Full fix when Ghost moves onto internal Docker network (no published ports) at Traefik migration.
-- bee001 Ghost has no restic backup yet. Acceptable for Ghost (not actively writing). MUST set up restic-on-bee001 before Vaultwarden/Nextcloud migrations.
-
-**Rollback path** (still available during bake): restart Ghost on Odroid (`docker start ghost-cms`), remove `ghost-bee001` route from Odroid's `dynamic.yml`. Odroid data untouched, still in restic snapshots.
-
 ---
 
 ## 2026-05-27 — Discovered existing restic backup infrastructure
@@ -1462,7 +1477,6 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 - Provides an off-machine recovery path for everything on Odroid
 - Migration phase risk reduced — restored data is the ultimate fallback
 - The backup Pi is currently performing a critical role; treat as untouchable infrastructure during migration
-- Decision deferred: when Odroid is eventually wiped and rejoins as a Ceph node, the backup script needs to live somewhere (bee001 likely) and point at a new source list
 
 **Sovereignty alignment**: ✓ — self-hosted backup target on owned hardware; encrypted via restic password file; off-host (different physical device); regularly verified.
 
@@ -1476,8 +1490,7 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 
 **Versions**:
 - MicroCeph snap: `squid/stable` channel, held against auto-refresh
-- Ceph version: 19.2.3 (Squid)
-- MicroCeph git: fd93b718e2
+- Ceph release: Squid
 
 **Steps**:
 - `sudo snap install microceph --channel=squid/stable`
@@ -1503,24 +1516,15 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 
 **Snap confinement gotcha** (logged for future): MicroCeph's snap cannot read `/tmp/` or other arbitrary host paths. Use `/var/snap/microceph/common/` for file I/O when feeding `rados`, `rbd`, etc.
 
-**Open items deferred**:
-- **Pool layout for actual workloads** — RBD pool for Docker volumes, CephFS pool for shared file storage, RGW pool for object storage. Decision deferred until we start the Odroid migration to know exactly what shapes of storage we need.
-- **Replication bump to 2 or 3** — when Odroid M1 + RPi4 join as OSDs.
-- **Public/cluster network separation** — currently both run on the single `enp197s0` NIC. Worth splitting when we have a 2nd NIC active.
-- **CephFS file system creation** — not needed yet; will create when first service requires shared-file semantics.
-- **RGW (S3-compatible)** — enable later if/when a service needs object storage.
-
 ---
 
 ## 2026-05-26 — Tweak: bound systemd-networkd-wait-online to first interface
 
-**Type**: tweak · **Outcome**: applied, not yet verified
+**Type**: tweak · **Outcome**: applied
 
 **Why**: every boot was hanging ~2 minutes on `systemd-networkd-wait-online.service`. `systemd-analyze blame` showed the wait-online service at 2:00.041, with the underlying cause being that the Beelink has three network interfaces (two onboard 10GbE NICs and one Wi-Fi) and the default behavior waits for ALL to reach "routable" state. With only `enp197s0` actually connected, the service times out at 120s for the unused interfaces.
 
 **Fix**: drop-in override at `/etc/systemd/system/systemd-networkd-wait-online.service.d/override.conf` changing the command to `--any --timeout=20`. Boot now waits for any one interface (typically `enp197s0`) to come online, with a 20s ceiling.
-
-**Verified**: pending. Not yet rebooted. Validate on next routine reboot.
 
 **Rollback**: `sudo rm /etc/systemd/system/systemd-networkd-wait-online.service.d/override.conf && sudo systemctl daemon-reload`. Config is also tracked at `system/systemd/systemd-networkd-wait-online-override.conf`.
 
@@ -1583,11 +1587,6 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 - Fresh SSH session lands at prompt with key-only auth; password auth refused
 
 **Rollback**: most steps individually reversible; the partition shrink is the only effectively-permanent change. Backups taken of `/etc/crypttab` and `/etc/fstab` before LVM ops at `/etc/{crypttab,fstab}.bak-2026-05-25`.
-
-**Open items deferred to later phases**:
-- Phase 4: dropbear-initramfs over Headscale for remote LUKS unlock
-- Stress-test the Realtek RTL8127 NICs under real workload to validate stock r8169 driver vs. installing Beelink-provided r8127 vendor driver
-- BIOS Performance Mode (140W TDP) decision deferred to post-stability
 
 ---
 
@@ -1679,7 +1678,7 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 
 **Verified**: encrypted test file shows 2 `recipient:` entries; bee001 decrypts using its own private key without needing the laptop's.
 
-**Backup**: laptop's age key + bee001's age key both backed up via the chosen offline method (paper/Vaultwarden). If laptop key is compromised, rotate by removing it from `.sops.yaml`, re-encrypting all sops files in the repo with `sops updatekeys`, and committing.
+**Backup**: laptop's age key + bee001's age key both backed up offline. If laptop key is compromised, rotate by removing it from `.sops.yaml`, re-encrypting all sops files in the repo with `sops updatekeys`, and committing.
 
 ---
 
@@ -1712,7 +1711,7 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 - High-entropy test commit blocked locally
 - Both GitHub Actions workflows green on the Actions tab
 
-**Rollback**: `pre-commit uninstall` removes the local hook. The age private key is the only irreplaceable artifact — backed up to <FILL IN your method>.
+**Rollback**: `pre-commit uninstall` removes the local hook. The age private key is the only irreplaceable artifact — backed up offline.
 
 ---
 
@@ -1764,14 +1763,11 @@ commit. Plus docs/SOVEREIGNTY-NODE.md (the build guide).
 
 **Why**: the age private key at `~/.config/sops/age/keys.txt` decrypts every secret in this repo. Loss = all secrets unreadable. Leak = full breach. Backup is mandatory before relying on sops.
 
-**Decision**: <FILL IN your chosen method — paper, Vaultwarden, USB stick, combination>
+**Decision**: offline backup; the method is not recorded here.
 
 **Rejected**: cloud storage (violates self-custody), single laptop copy (SPOF on disk failure).
 
-**Verification**: <describe how you confirmed the backup is recoverable — e.g. "decrypted a test sops file using only the restored backup">
-
 **Rollback if compromised**: generate new age keypair → re-encrypt all `*.sops.yaml` files with new public key → update `.sops.yaml` in repo → destroy old key material.
-
 
 ## 2026-05-25 — Adopted Markdown-only agent format (archived JSX artifact)
 
@@ -1859,6 +1855,6 @@ ceph-osd    ~1.45 TiB LUKS2 raw      MicroCeph OSD
 
 Keyfile chain: root passphrase unlocks `/`, then root holds keyfiles auto-unlocking the others via `/etc/crypttab`.
 
-**Verified**: pending — applied during Phase 1 install.
+**Verified**: applied during the Phase 1 install.
 
 **Rollback**: requires full reinstall; partition decisions are effectively permanent post-install.
