@@ -1,0 +1,7 @@
+[Unit]
+Description=Disk space and Ceph health check
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/web3home/bin/disk-check.sh

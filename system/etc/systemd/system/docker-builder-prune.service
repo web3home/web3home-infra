@@ -1,0 +1,7 @@
+[Unit]
+Description=Drop Docker build cache unused for 7 days
+OnFailure=notify-failure@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker builder prune -f --filter until=168h
