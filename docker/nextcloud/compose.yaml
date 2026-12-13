@@ -29,7 +29,7 @@ services:
       - nextcloud-internal
 
   redis:
-    image: redis:latest
+    image: redis:8@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030
     container_name: nextcloud-redis
     restart: unless-stopped
     # Cache + file locks only — regenerable, so persistence is all cost and no
