@@ -1,0 +1,37 @@
+# coturn TURN/STUN relay for Nextcloud Talk calls.
+#
+# Host networking on purpose: the relay port range does not survive Docker's
+# extra NAT layer reliably, and host-network ports are governed by ufw.
+# coturn listens and relays on the LAN address only; the router forwards
+# 3478/udp+tcp and the relay range to it.
+#
+# Private values live in .env (gitignored): COTURN_SECRET, TURN_HOST, LAN_IP,
+# COTURN_EXTERNAL_IP. See .env.example.
+services:
+  coturn:
+    image: coturn/coturn@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+    container_name: coturn
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop:
+      - all
+    cap_add:
+      - NET_BIND_SERVICE   # the image gives turnserver this file capability; exec fails without it
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /var/lib/coturn:mode=1777
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: >
+      -c /etc/coturn/turnserver.conf
+      --static-auth-secret=${COTURN_SECRET:?set in .env}
+      --listening-ip=${LAN_IP:?set in .env}
+      --relay-ip=${LAN_IP:?set in .env}
+      --external-ip=${COTURN_EXTERNAL_IP:?set in .env}/${LAN_IP:?set in .env}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
