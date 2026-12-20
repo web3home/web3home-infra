@@ -31,8 +31,8 @@ services:
       - no-new-privileges:true
     environment:
       CLOUDFLARE_API_TOKEN: "${CF_DNS_API_TOKEN}"
-      DOMAINS: "web3home.info,connect.web3home.info,bankless.at,relay.bankless.at"
-      PROXIED: "true"
+      DOMAINS: "${DOMAINS:?set DOMAINS in .env}"
+      PROXIED: "${PROXIED:?set PROXIED in .env}"
       IP4_PROVIDER: cloudflare.trace
       IP6_PROVIDER: none
       TZ: Europe/Berlin
