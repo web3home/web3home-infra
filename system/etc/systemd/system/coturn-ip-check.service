@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep coturn's external address in step with the TURN DNS record
+OnFailure=notify-failure@%n.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/web3home/bin/coturn-ip-check.sh
+# User= and COTURN_DIR come from a local drop-in:
+# /etc/systemd/system/coturn-ip-check.service.d/local.conf
